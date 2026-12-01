@@ -25,7 +25,9 @@
     .status.on { background: #e3f1e0; color: #1b5e20; } .status.off { background: #fff3d6; color: #8a5a00; }
     .gps { font-size: 13px; margin-top: 6px; } .gps.ok { color: #2e7d32; } .gps.aviso { color: #b26a00; } .gps.erro { color: #b71c1c; }
     .destino { background: #EEF2E3; border-radius: 8px; padding: 10px; font-size: 14px; margin-top: 10px; word-break: break-word; }
-    .destino.ruim { background: #fff3d6; color: #8a5a00; }
+    .destino.ruim { background: #fde7e7; color: #b71c1c; font-weight: 600; }
+    .destino.corrigido { background: #e3f1e0; color: #1b5e20; }
+    .dica { font-size: 13px; margin-top: 4px; min-height: 0; } .dica.ok { color: #2e7d32; } .dica.erro { color: #b71c1c; font-weight: 600; }
     .msg { margin-top: 12px; padding: 12px; border-radius: 8px; font-size: 15px; display: none; }
     .msg.ok { background: #e3f1e0; color: #1b5e20; display: block; } .msg.aviso { background: #fff3d6; color: #8a5a00; display: block; }
     ul { list-style: none; padding: 0; margin: 0; } li { font-size: 13px; padding: 6px 0; border-bottom: 1px solid #eef0e6; word-break: break-word; }
@@ -61,7 +63,7 @@
     <button class="sec" type="button" onclick="coletar()">Atualizar localização</button>
 
     <div class="linha">
-      <div><label>Sinal (dBm)</label><input id="sinal" type="text" inputmode="decimal" placeholder="-17.5"></div>
+      <div><label>Sinal (dBm)</label><input id="sinal" type="text" inputmode="decimal" placeholder="-17.5"><div class="dica" id="sinalDica"></div></div>
       <div><label>Nº de clientes</label><input id="clientes" type="number" inputmode="numeric" min="0"></div>
     </div>
     <div class="linha">
@@ -119,7 +121,9 @@
       TOKEN: '123456'      // igual ao TOKEN do Code.gs
     };
     // ================================================================
-    var POPS = ['ADS', 'BF', 'CANSANÇÃO', 'FAT', 'PARIS', 'PV', 'RN', 'SITIO', 'TC'];
+    // POPs conhecidos de fábrica; a lista atualizada vem da planilha (abas) sempre que o app abre com internet
+    var POPS_PADRAO = ['ADS', 'BF', 'CANSANÇÃO', 'FAT', 'PARIS', 'PV', 'RN', 'SITIO', 'TC'];
+    function popsConhecidos() { try { var d = JSON.parse(ler('ctos', 'null')); if (d && d.abas && d.abas.length) return d.abas; } catch (e) {} return POPS_PADRAO; }
     var ALIAS = { ST: 'SITIO', SITO: 'SITIO', CAN: 'CANSANCAO', HUAWEI: 'PARIS' };
     var FIBRAS = ['01 - Verde', '02 - Amarela', '03 - Branca', '04 - Azul', '05 - Vermelha', '06 - Violeta (lilás)',
       '07 - Marrom', '08 - Rosa', '09 - Preta', '10 - Cinza', '11 - Laranja', '12 - Aqua'];
@@ -140,21 +144,76 @@
     function hoje() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
     function novoId() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
 
+    /* ----- correção automática de pequenos erros (mesmas regras do Code.gs) ----- */
+// Regras de correção automática (mesmas no app e no Apps Script).
+function normalizarNomeCto(t) {
+  var s = String(t || '').toUpperCase().replace(/\s+/g, ' ').trim();
+  if (!s) return s;
+  s = s.replace(/0LT/g, 'OLT');
+  s = s.replace(/^P\s*\/+\s*/, 'P');                       // P/0/1/7 -> P0/1/7
+  s = s.replace(/^(\d+\s*\/\s*\d+\s*\/\s*\d+\s*\/\s*C)/, 'P$1');  // 1/1/4/C9 -> P1/1/4/C9
+  s = s.replace(/\s*\/\s*/g, '/').replace(/\/{2,}/g, '/'); // espaços e barras duplicadas
+  s = s.replace(/^(P\d+\/\d+\/\d+)\/?\s*C\s*(\d+)/, '$1/C$2'); // P0/1/7 C11, P0/1/7C11
+  s = s.replace(/(C\d+)(?=OLT)/, '$1 ');                   // C8OLT -> C8 OLT
+  s = s.replace(/\bOLT(?=[A-Z])/, 'OLT ');                 // OLTPARIS -> OLT PARIS
+  s = s.replace(/(^|\s)(\d+)\s*(PORTAS|PORTA|POTRAS|PTS|P)(?=\s|$)/g, '$1$2 PORTAS'); // 16P, 16PORTAS
+  var m = s.match(/^(P\d+\/\d+\/\d+\/C\d+) OLT (.+?) (\d+ PORTAS)$/);          // OLT PARIS 16 PORTAS
+  if (m) s = m[1] + ' ' + m[3] + ' OLT ' + m[2];
+  m = s.match(/^(P\d+\/\d+\/\d+\/C\d+) (\d+ PORTAS) (?!OLT\b)([A-Z].*)$/);   // 16 PORTAS ADS
+  if (m) s = m[1] + ' ' + m[2] + ' OLT ' + m[3];
+  m = s.match(/^(P\d+\/\d+\/\d+\/C\d+) (?!OLT\b)(?!\d+ PORTAS)([A-Z].*)$/);   // P1/1/4/C9 ADS
+  if (m) s = m[1] + ' OLT ' + m[2];
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+// "19. 85" / "19,85" / "−19.85" -> -19.85 ; devolve null se não der para entender
+function normalizarSinal(t) {
+  var s = String(t == null ? '' : t).replace(/\s+/g, '').replace(/[−–—]/g, '-').replace(',', '.').replace(/DBM$/i, '').replace(/^-+/, '-');
+  if (s === '') return '';
+  if (!/^-?\d+(\.\d+)?$/.test(s) && !/^-?\d+\.$/.test(s)) return null;
+  var v = Number(s.replace(/\.$/, ''));
+  if (!isFinite(v)) return null;
+  return v > 0 ? -v : v;
+}
+
+
+
+// Explica o que falta no nome (quando não dá para corrigir sozinho)
+function explicarNome(s) {
+  if (!/^P\d+\/\d+\/\d+/.test(s)) return 'Comece pela porta. Ex.: P1/1/4/C9 OLT ADS (Huawei: P0/3/4/C1 OLT PARIS)';
+  if (!/^P\d+\/\d+\/\d+\/C\d+/.test(s)) return 'Falta o número da caixa (C). Ex.: P1/1/4/C9 OLT ADS';
+  if (!/ OLT \S/.test(s)) return 'Falta a OLT no final. Ex.: P1/1/4/C9 OLT ADS';
+  return 'Nome fora do padrão. Ex.: P1/1/4/C9 OLT ADS';
+}
+
     /* ----- destino / validação do nome ----- */
     function analisaNome() {
-      var t = $('nome').value.trim().toUpperCase().replace(/\s+/g, ' ');
+      var digitado = $('nome').value.trim().toUpperCase().replace(/\s+/g, ' ');
+      if (!digitado) return { vazio: true };
+      var t = normalizarNomeCto(digitado), corrigido = t !== digitado;
       var m = t.match(RE_NOME);
-      if (!t) return { vazio: true };
-      if (!m) return { ok: false, texto: '⚠ Nome fora do padrão: vai para a aba REGISTROS COM ERRO' };
+      if (!m) return { ok: false, nome: t, texto: '⚠ ' + explicarNome(t) + '. Se salvar assim, vai para REGISTROS COM ERRO.' };
       var p = semAcento(m[2].split(' ')[0]); p = ALIAS[p] || p;
+      var POPS = popsConhecidos();
       var aba = POPS.filter(function (x) { return semAcento(x) === p; })[0];
-      if (!aba) return { ok: false, texto: '⚠ OLT não reconhecida: vai para a aba REGISTROS COM ERRO' };
-      return { ok: true, aba: aba, texto: 'Aba de destino: ' + aba };
+      if (!aba) aba = POPS.filter(function (x) { return semAcento(x) === p.replace(/\d+$/, ''); })[0];   // FAT2 -> FAT
+      if (!aba) return { ok: false, nome: t, texto: '⚠ OLT "' + m[2] + '" não encontrada na planilha. Confira o nome no mapa. Se for um local novo, peça para criarem a aba e abra o app com internet para atualizar.' };
+      return { ok: true, aba: aba, nome: t, corrigido: corrigido,
+               texto: (corrigido ? '✔ Corrigido: será gravado como ' + t + '\n' : '') + 'Aba de destino: ' + aba };
     }
     function atualizaDestino() {
       var a = analisaNome(), d = $('destino');
-      d.className = 'destino' + (a.vazio || a.ok ? '' : ' ruim');
+      d.className = 'destino' + (a.vazio ? '' : !a.ok ? ' ruim' : a.corrigido ? ' corrigido' : '');
+      d.style.whiteSpace = 'pre-line';
       d.textContent = a.vazio ? 'Aba de destino: —' : a.texto;
+    }
+    function atualizaSinal() {
+      var bruto = $('sinal').value, v = normalizarSinal(bruto), d = $('sinalDica');
+      if (v === '') { d.className = 'dica'; d.textContent = ''; return; }
+      if (v === null) { d.className = 'dica erro'; d.textContent = '⚠ Sinal inválido. Use só números, ex.: -18.90'; return; }
+      var txt = v.toFixed(2);
+      if (bruto.replace(',', '.').trim() !== String(v) && bruto.trim() !== txt) { d.className = 'dica ok'; d.textContent = '✔ Será gravado como ' + txt; }
+      else { d.className = 'dica'; d.textContent = ''; }
     }
 
     /* ----- GPS (funciona sem internet) ----- */
@@ -181,17 +240,19 @@
     function salvar() {
       var a = analisaNome();
       if (a.vazio) { mostra('aviso', 'Digite o nome da CTO.'); return; }
-      if (!a.ok && !confirm(a.texto + '. Salvar mesmo assim?')) return;
+      if (!a.ok && !confirm(a.texto.replace(/^⚠ /, '').replace(/ Se (salvar assim|for um local novo).*$/, '') + '\n\nSalvar mesmo assim? Se a planilha não reconhecer, vai para REGISTROS COM ERRO.')) return;
+      var sinalOk = normalizarSinal($('sinal').value);
+      if (sinalOk === null && !confirm('O sinal "' + $('sinal').value + '" não é um número. Salvar mesmo assim? (vai para REGISTROS COM ERRO)')) return;
       if (!$('loc').value.trim() && !confirm('A localização está vazia. Salvar mesmo assim?')) return;
-      var reg = { id: novoId(), criadoEm: new Date().toISOString(), nome: $('nome').value, loc: $('loc').value.trim(),
-        sinal: $('sinal').value, clientes: $('clientes').value, fibra1: $('fibra1').value, fibra2: $('fibra2').value,
+      var reg = { id: novoId(), criadoEm: new Date().toISOString(), nome: a.nome, loc: $('loc').value.trim(),
+        sinal: sinalOk === null ? $('sinal').value : (sinalOk === '' ? '' : sinalOk.toFixed(2)), clientes: $('clientes').value, fibra1: $('fibra1').value, fibra2: $('fibra2').value,
         data: $('data').value, equipe: $('equipe').value, obs: $('obs').value };
       var f = lerJson('fila'); f.push(reg); gravar('fila', JSON.stringify(f));
       gravar('equipe', reg.equipe);
       mostra('ok', navigator.onLine ? '✔ Registro guardado. Enviando…' : '✔ Registro guardado no celular. Será enviado quando houver internet.');
       $('nome').value = ''; $('sinal').value = ''; $('clientes').value = ''; $('obs').value = '';
       $('fibra1').value = ''; $('fibra2').value = '';
-      atualizaDestino(); render(); coletar(); sincronizar();
+      atualizaDestino(); atualizaSinal(); render(); coletar(); sincronizar();
     }
 
     function addHist(item) { var h = lerJson('hist'); h.unshift(item); gravar('hist', JSON.stringify(h.slice(0, 15))); }
@@ -285,7 +346,7 @@
         if (j && j.ok) { gravar('ctos', JSON.stringify(j)); }
         else if (manual) { mostraCon('Servidor recusou a consulta' + (j && j.erro ? ' (' + j.erro + ')' : '') + '.'); baixando = false; return; }
       } catch (e) { if (manual) mostraCon('Não foi possível atualizar agora. Mostrando a última lista baixada.'); }
-      baixando = false; renderCon();
+      baixando = false; renderCon(); atualizaDestino();
     }
     function mostraCon(texto) { var st = $('statusCon'); st.className = 'status ' + (navigator.onLine ? 'on' : 'off'); st.textContent = texto; }
     function renderCon() {
@@ -335,6 +396,18 @@
     $('conPorta').oninput = renderCon;
     $('equipe').value = ler('equipe', ''); $('data').value = hoje();
     $('nome').oninput = atualizaDestino;
+    // ao sair do campo, já troca pelo valor corrigido e deixa o aviso verde na tela
+    $('nome').onblur = function () {
+      var a = analisaNome(); if (!(a.ok && a.corrigido)) return;
+      var antes = $('nome').value.trim(); $('nome').value = a.nome; atualizaDestino();
+      var d = $('destino'); d.className = 'destino corrigido'; d.textContent = '✔ Corrigido: ' + antes.toUpperCase() + ' → ' + a.nome + '\nAba de destino: ' + a.aba;
+    };
+    $('sinal').oninput = atualizaSinal;
+    $('sinal').onblur = function () {
+      var bruto = $('sinal').value.trim(), v = normalizarSinal(bruto); if (v === null || v === '') return;
+      var txt = v.toFixed(2); if (bruto === txt) return;
+      $('sinal').value = txt; var d = $('sinalDica'); d.className = 'dica ok'; d.textContent = '✔ Corrigido de "' + bruto + '" para ' + txt;
+    };
     window.addEventListener('online', function () { render(); sincronizar(); baixarCtos(false); });
     window.addEventListener('offline', render);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { $('data').value = $('data').value || hoje(); sincronizar(); } });

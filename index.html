@@ -39,6 +39,12 @@
     .lista li small { display: block; font-size: 12px; color: #6b6b6b; margin: 2px 0 0 20px; }
     .lista li.pend { color: #8a5a00; }
     .vazio { font-size: 14px; color: #595959; padding: 10px 0; }
+    .editando { background: #fff3d6; color: #6b4600; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin: 4px 0 6px; display: none; }
+    .editando b { display: block; margin-bottom: 4px; }
+    .editando button { margin: 8px 0 0; padding: 8px; font-size: 14px; background: #8a5a00; }
+    #hist li { display: flex; gap: 8px; align-items: flex-start; }
+    #hist li .txt { flex: 1; }
+    .lapis { flex: none; width: 44px; height: 44px; margin: 0; padding: 0; font-size: 20px; background: #EEF2E3; color: #4B5320; border: 1px solid #b9c2a0; border-radius: 10px; }
   </style>
 </head>
 <body>
@@ -51,6 +57,8 @@
   <div class="card">
     <h1>📍 Registrar CTO</h1>
     <div class="status on" id="status">Online</div>
+    <div class="editando" id="editando"><b id="editandoTit">✏️ Editando</b><span id="editandoTxt"></span>
+      <button type="button" onclick="sairEdicao(true)">Cancelar edição</button></div>
 
     <label>Nome completo da CTO</label>
     <input id="nome" type="text" placeholder="P0/1/10/C10 OLT PARIS" autocapitalize="characters" autocomplete="off">
@@ -235,9 +243,67 @@ function explicarNome(s) {
 
     /* ----- fila offline e envio ----- */
     var enviando = false;
-    function mostra(tipo, texto) { var m = $('msg'); m.className = 'msg ' + tipo; m.textContent = texto; }
+    function mostra(tipo, texto) { var m = $('msg'); m.style.display = ''; m.className = 'msg ' + tipo; m.textContent = texto; }
+
+    /* ----- edição de um registro já enviado (botão ✏️ nos últimos envios) ----- */
+    var edicao = null;
+    var CAMPOS = ['nome', 'loc', 'sinal', 'clientes', 'fibra1', 'fibra2', 'data', 'equipe', 'obs'];
+    function valoresForm() {
+      var a = analisaNome(), sv = normalizarSinal($('sinal').value);
+      return { nome: a.vazio ? '' : a.nome, loc: $('loc').value.trim(),
+        sinal: sv === null ? $('sinal').value.trim() : (sv === '' ? '' : sv.toFixed(2)),
+        clientes: String($('clientes').value).trim(), fibra1: $('fibra1').value, fibra2: $('fibra2').value,
+        data: $('data').value, equipe: $('equipe').value.trim(), obs: $('obs').value.trim() };
+    }
+    function editar(i) {
+      var h = lerJson('hist')[i]; if (!h) return;
+      if (lerJson('fila').some(function (x) { return x.histRef === h.quando; })) { alert('Já existe uma alteração deste registro aguardando envio.'); return; }
+      var r = h.reg || { nome: h.nome, data: h.data, equipe: h.equipe };
+      mostrarTela('reg');
+      $('nome').value = h.nome || r.nome || ''; $('loc').value = r.loc || ''; $('sinal').value = r.sinal || '';
+      $('clientes').value = r.clientes || ''; $('fibra1').value = r.fibra1 || ''; $('fibra2').value = r.fibra2 || '';
+      $('data').value = r.data || hoje(); $('equipe').value = r.equipe || ler('equipe', ''); $('obs').value = r.obs || '';
+      atualizaDestino(); atualizaSinal();
+      var g = $('gps'); g.className = 'gps'; g.textContent = 'Localização do registro original. Para trocar, toque em "Atualizar localização".';
+      edicao = { histRef: h.quando, original: { nome: h.nome, aba: h.aba }, eraErro: h.resultado === 'erro', antes: valoresForm() };
+      $('editando').style.display = 'block';
+      $('editandoTit').textContent = '✏️ Editando ' + h.nome;
+      $('editandoTxt').textContent = (h.reg ? 'Altere o que precisar e toque em "Salvar alteração".' : 'Registro antigo: os campos em branco não serão alterados.') +
+        (h.resultado === 'erro' ? ' Este registro estava em REGISTROS COM ERRO: ao salvar, ele é enviado de novo já corrigido.' : '');
+      $('salvar').textContent = 'Salvar alteração';
+      mostra('aviso', ''); $('msg').style.display = 'none';
+      window.scrollTo(0, 0);
+    }
+    function sairEdicao(limpar) {
+      edicao = null; $('editando').style.display = 'none'; $('salvar').textContent = 'Salvar registro';
+      if (limpar) {
+        $('nome').value = ''; $('sinal').value = ''; $('clientes').value = ''; $('obs').value = '';
+        $('fibra1').value = ''; $('fibra2').value = ''; $('data').value = hoje(); $('equipe').value = ler('equipe', '');
+        atualizaDestino(); atualizaSinal(); coletar();
+      }
+    }
+    function salvarEdicao() {
+      var a = analisaNome(), novo = valoresForm(), mud = {}, n = 0;
+      if (a.vazio) { mostra('aviso', 'O nome da CTO não pode ficar vazio.'); return; }
+      if (!a.ok) { mostra('aviso', a.texto.replace(/ Se (salvar assim|for um local novo).*$/, '') + ' Corrija para salvar a alteração.'); return; }
+      if (normalizarSinal($('sinal').value) === null) { mostra('aviso', '⚠ Sinal inválido. Use só números, ex.: -18.90'); return; }
+      CAMPOS.forEach(function (c) { if (String(novo[c]) !== String(edicao.antes[c])) { mud[c] = novo[c]; n++; } });
+      if (!n) { mostra('aviso', 'Nada foi alterado.'); return; }
+      var rec;
+      if (edicao.eraErro) {   // estava em REGISTROS COM ERRO: envia de novo, completo e corrigido
+        rec = { id: novoId(), criadoEm: new Date().toISOString(), corrige: edicao.original.nome, histRef: edicao.histRef };
+        CAMPOS.forEach(function (c) { rec[c] = novo[c]; });
+      } else {
+        rec = { id: novoId(), criadoEm: new Date().toISOString(), acao: 'editar', histRef: edicao.histRef, nome: novo.nome,
+          original: edicao.original, mudancas: mud, equipe: novo.equipe, reg: novo };
+      }
+      var f = lerJson('fila'); f.push(rec); gravar('fila', JSON.stringify(f));
+      mostra('ok', navigator.onLine ? '✔ Alteração guardada. Enviando…' : '✔ Alteração guardada no celular. Será enviada quando houver internet.');
+      sairEdicao(true); render(); sincronizar();
+    }
 
     function salvar() {
+      if (edicao) { salvarEdicao(); return; }
       var a = analisaNome();
       if (a.vazio) { mostra('aviso', 'Digite o nome da CTO.'); return; }
       if (!a.ok && !confirm(a.texto.replace(/^⚠ /, '').replace(/ Se (salvar assim|for um local novo).*$/, '') + '\n\nSalvar mesmo assim? Se a planilha não reconhecer, vai para REGISTROS COM ERRO.')) return;
@@ -256,6 +322,12 @@ function explicarNome(s) {
     }
 
     function addHist(item) { var h = lerJson('hist'); h.unshift(item); gravar('hist', JSON.stringify(h.slice(0, 15))); }
+    function marcaHist(ref, campos) {
+      var h = lerJson('hist'), achou = false;
+      h.forEach(function (x) { if (x.quando === ref) { for (var k in campos) x[k] = campos[k]; achou = true; } });
+      if (!achou && campos.nome) h.unshift(Object.assign({ quando: new Date().toISOString() }, campos));
+      gravar('hist', JSON.stringify(h.slice(0, 15)));
+    }
 
     async function sincronizar(manual) {
       if (enviando) return;
@@ -272,10 +344,22 @@ function explicarNome(s) {
           } catch (e) { break; }                      // sem internet ou resposta ilegível: tenta depois
           if (resp && resp.ok) {
             var atual = lerJson('fila').filter(function (x) { return x.id !== rec.id; }); gravar('fila', JSON.stringify(atual)); enviados++;
-            addHist({ quando: new Date().toISOString(), nome: resp.nome || rec.nome, resultado: resp.resultado,
-              aba: resp.aba, linha: resp.linha, motivo: resp.motivo, data: rec.data, equipe: rec.equipe });
-            if (resp.resultado === 'erro') mostra('aviso', '⚠ Recebido, mas foi para REGISTROS COM ERRO: ' + resp.motivo);
-            else mostra('ok', '✔ Enviado: aba ' + resp.aba + ', linha ' + resp.linha);
+            var ehEdicao = rec.acao === 'editar';
+            var snap = ehEdicao ? rec.reg : { nome: resp.nome || rec.nome, loc: rec.loc, sinal: rec.sinal, clientes: rec.clientes,
+              fibra1: rec.fibra1, fibra2: rec.fibra2, data: rec.data, equipe: rec.equipe, obs: rec.obs };
+            if (ehEdicao && resp.resultado === 'erro') {
+              mostra('aviso', '⚠ A alteração de ' + (rec.original.nome || '') + ' não foi aplicada: ' + resp.motivo);
+              marcaHist(rec.histRef, { avisoEdicao: resp.motivo });
+            } else if (rec.histRef && resp.resultado !== 'erro') {
+              marcaHist(rec.histRef, { nome: resp.nome || rec.nome, resultado: 'ok', aba: resp.aba, linha: resp.linha, motivo: '',
+                reg: snap, data: snap.data, equipe: snap.equipe, editadoEm: new Date().toISOString(), avisoEdicao: '' });
+              mostra('ok', '✔ Alteração salva: aba ' + resp.aba + ', linha ' + resp.linha);
+            } else {
+              addHist({ quando: new Date().toISOString(), nome: resp.nome || rec.nome, resultado: resp.resultado,
+                aba: resp.aba, linha: resp.linha, motivo: resp.motivo, data: rec.data, equipe: rec.equipe, reg: snap });
+              if (resp.resultado === 'erro') mostra('aviso', '⚠ Recebido, mas foi para REGISTROS COM ERRO: ' + resp.motivo + ' Toque no ✏️ para corrigir.');
+              else mostra('ok', '✔ Enviado: aba ' + resp.aba + ', linha ' + resp.linha);
+            }
           } else {
             if (manual) mostra('aviso', 'Servidor recusou o envio' + (resp && resp.erro ? ' (' + resp.erro + ')' : '') + '. Verifique TOKEN e link.');
             break;
@@ -295,13 +379,16 @@ function explicarNome(s) {
       st.textContent = on ? 'Online' + (f.length ? ' · enviando pendentes…' : '') : 'Sem internet · os registros ficam guardados no celular';
       $('cardFila').style.display = f.length ? 'block' : 'none'; $('qtd').textContent = f.length;
       $('fila').innerHTML = f.map(function (x) {
-        return '<li>⏳ ' + esc(String(x.nome).toUpperCase()) + ' <button class="mini" onclick="excluir(\'' + x.id + '\')">excluir</button></li>';
+        return '<li>⏳ ' + (x.acao === 'editar' ? '✏️ alteração de ' : '') + esc(String(x.nome).toUpperCase()) + ' <button class="mini" onclick="excluir(\'' + x.id + '\')">excluir</button></li>';
       }).join('');
       $('cardHist').style.display = h.length ? 'block' : 'none';
-      $('hist').innerHTML = h.map(function (x) {
+      $('hist').innerHTML = h.map(function (x, i) {
         var hora = new Date(x.quando).toLocaleString('pt-BR');
-        return '<li>' + (x.resultado === 'erro' ? '⚠' : '✔') + ' ' + esc(x.nome) + '<br><small>' + hora + ' · ' +
-          (x.resultado === 'erro' ? 'REGISTROS COM ERRO: ' + esc(x.motivo || '') : 'aba ' + esc(x.aba) + ', linha ' + x.linha) + '</small></li>';
+        var extra = x.editadoEm ? ' · ✏️ editado em ' + new Date(x.editadoEm).toLocaleString('pt-BR') : '';
+        var aviso = x.avisoEdicao ? '<br><small style="color:#b71c1c">⚠ Alteração não aplicada: ' + esc(x.avisoEdicao) + '</small>' : '';
+        return '<li><span class="txt">' + (x.resultado === 'erro' ? '⚠' : '✔') + ' ' + esc(x.nome) + '<br><small>' + hora + ' · ' +
+          (x.resultado === 'erro' ? 'REGISTROS COM ERRO: ' + esc(x.motivo || '') : 'aba ' + esc(x.aba) + ', linha ' + x.linha) + extra + '</small>' + aviso + '</span>' +
+          '<button type="button" class="lapis" title="Editar" aria-label="Editar ' + esc(x.nome) + '" onclick="editar(' + i + ')">✏️</button></li>';
       }).join('');
     }
 

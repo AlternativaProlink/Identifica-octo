@@ -42,9 +42,12 @@
     .editando { background: #fff3d6; color: #6b4600; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin: 4px 0 6px; display: none; }
     .editando b { display: block; margin-bottom: 4px; }
     .editando button { margin: 8px 0 0; padding: 8px; font-size: 14px; background: #8a5a00; }
-    #hist li { display: flex; gap: 8px; align-items: flex-start; }
+    #hist li { display: flex; gap: 10px; align-items: center; }
     #hist li .txt { flex: 1; }
-    .lapis { flex: none; width: 44px; height: 44px; margin: 0; padding: 0; font-size: 20px; background: #EEF2E3; color: #4B5320; border: 1px solid #b9c2a0; border-radius: 10px; }
+    .lapis { flex: none; width: 34px; height: 34px; margin: 0; padding: 0; background: transparent; color: #4B5320; border: 1px solid #cfd6bb; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+    .lapis svg { width: 16px; height: 16px; }
+    .lapis:active { background: #EEF2E3; }
+    button:disabled { opacity: .55; }
   </style>
 </head>
 <body>
@@ -255,27 +258,64 @@ function explicarNome(s) {
         clientes: String($('clientes').value).trim(), fibra1: $('fibra1').value, fibra2: $('fibra2').value,
         data: $('data').value, equipe: $('equipe').value.trim(), obs: $('obs').value.trim() };
     }
+    var ICONE_LAPIS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    function poeOpcao(sel, v) {   // valor antigo da planilha que não está na lista: acrescenta para não sumir
+      v = v || '';
+      if (v && ![].some.call(sel.options, function (o) { return o.value === v; })) {
+        var o = document.createElement('option'); o.value = v; o.textContent = v; sel.appendChild(o);
+      }
+      sel.value = v;
+    }
+    function preencherForm(r) {
+      $('nome').value = r.nome || ''; $('loc').value = r.loc || ''; $('sinal').value = r.sinal || '';
+      $('clientes').value = r.clientes || ''; poeOpcao($('fibra1'), r.fibra1); poeOpcao($('fibra2'), r.fibra2);
+      $('data').value = r.data || hoje(); $('equipe').value = r.equipe || ler('equipe', ''); $('obs').value = r.obs || '';
+      atualizaDestino(); atualizaSinal();
+    }
+    function textoEdicao(h, completo) {
+      return (completo ? 'Os dados já estão preenchidos. Altere só o campo que precisar e toque em "Salvar alteração".'
+        : 'Sem internet agora: aparecem só os dados guardados neste celular. Campos em branco não serão alterados.') +
+        (h.resultado === 'erro' ? ' Este registro estava em REGISTROS COM ERRO: ao salvar, ele é enviado de novo já corrigido.' : '');
+    }
     function editar(i) {
       var h = lerJson('hist')[i]; if (!h) return;
       if (lerJson('fila').some(function (x) { return x.histRef === h.quando; })) { alert('Já existe uma alteração deste registro aguardando envio.'); return; }
-      var r = h.reg || { nome: h.nome, data: h.data, equipe: h.equipe };
       mostrarTela('reg');
-      $('nome').value = h.nome || r.nome || ''; $('loc').value = r.loc || ''; $('sinal').value = r.sinal || '';
-      $('clientes').value = r.clientes || ''; $('fibra1').value = r.fibra1 || ''; $('fibra2').value = r.fibra2 || '';
-      $('data').value = r.data || hoje(); $('equipe').value = r.equipe || ler('equipe', ''); $('obs').value = r.obs || '';
-      atualizaDestino(); atualizaSinal();
+      preencherForm(h.reg || { nome: h.nome, data: h.data, equipe: h.equipe });
+      if (h.nome) $('nome').value = h.nome;
+      atualizaDestino();
       var g = $('gps'); g.className = 'gps'; g.textContent = 'Localização do registro original. Para trocar, toque em "Atualizar localização".';
       edicao = { histRef: h.quando, original: { nome: h.nome, aba: h.aba }, eraErro: h.resultado === 'erro', antes: valoresForm() };
       $('editando').style.display = 'block';
       $('editandoTit').textContent = '✏️ Editando ' + h.nome;
-      $('editandoTxt').textContent = (h.reg ? 'Altere o que precisar e toque em "Salvar alteração".' : 'Registro antigo: os campos em branco não serão alterados.') +
-        (h.resultado === 'erro' ? ' Este registro estava em REGISTROS COM ERRO: ao salvar, ele é enviado de novo já corrigido.' : '');
       $('salvar').textContent = 'Salvar alteração';
       mostra('aviso', ''); $('msg').style.display = 'none';
       window.scrollTo(0, 0);
+      if (h.resultado === 'erro' || !navigator.onLine) { $('editandoTxt').textContent = textoEdicao(h, !!h.reg); return; }
+      $('editandoTxt').textContent = 'Carregando os dados da planilha…';
+      $('salvar').disabled = true;
+      carregarDaPlanilha(h);
+    }
+    async function carregarDaPlanilha(h) {
+      var ref = h.quando, d = null;
+      try {
+        var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 12000);
+        var r = await fetch(CONFIG.URL + '?acao=registro&token=' + encodeURIComponent(CONFIG.TOKEN) +
+          '&nome=' + encodeURIComponent(h.nome || '') + '&aba=' + encodeURIComponent(h.aba || ''), { redirect: 'follow', signal: ctl.signal });
+        clearTimeout(t); d = await r.json();
+      } catch (e) { d = null; }
+      if (!edicao || edicao.histRef !== ref) return;   // técnico já saiu da edição
+      $('salvar').disabled = false;
+      if (d && d.ok && d.reg) {
+        preencherForm(d.reg);
+        edicao.antes = valoresForm(); edicao.original.aba = d.aba;
+        $('editandoTxt').textContent = textoEdicao(h, true);
+      } else {
+        $('editandoTxt').textContent = textoEdicao(h, !!h.reg);
+      }
     }
     function sairEdicao(limpar) {
-      edicao = null; $('editando').style.display = 'none'; $('salvar').textContent = 'Salvar registro';
+      edicao = null; $('editando').style.display = 'none'; $('salvar').textContent = 'Salvar registro'; $('salvar').disabled = false;
       if (limpar) {
         $('nome').value = ''; $('sinal').value = ''; $('clientes').value = ''; $('obs').value = '';
         $('fibra1').value = ''; $('fibra2').value = ''; $('data').value = hoje(); $('equipe').value = ler('equipe', '');
@@ -388,7 +428,7 @@ function explicarNome(s) {
         var aviso = x.avisoEdicao ? '<br><small style="color:#b71c1c">⚠ Alteração não aplicada: ' + esc(x.avisoEdicao) + '</small>' : '';
         return '<li><span class="txt">' + (x.resultado === 'erro' ? '⚠' : '✔') + ' ' + esc(x.nome) + '<br><small>' + hora + ' · ' +
           (x.resultado === 'erro' ? 'REGISTROS COM ERRO: ' + esc(x.motivo || '') : 'aba ' + esc(x.aba) + ', linha ' + x.linha) + extra + '</small>' + aviso + '</span>' +
-          '<button type="button" class="lapis" title="Editar" aria-label="Editar ' + esc(x.nome) + '" onclick="editar(' + i + ')">✏️</button></li>';
+          '<button type="button" class="lapis" title="Editar" aria-label="Editar ' + esc(x.nome) + '" onclick="editar(' + i + ')">' + ICONE_LAPIS + '</button></li>';
       }).join('');
     }
 

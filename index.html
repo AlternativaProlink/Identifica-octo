@@ -310,6 +310,8 @@ function explicarNome(s) {
         preencherForm(d.reg);
         edicao.antes = valoresForm(); edicao.original.aba = d.aba;
         $('editandoTxt').textContent = textoEdicao(h, true);
+      } else if (d && d.erro === 'nao_encontrado') {
+        $('editandoTxt').textContent = '⚠ Este registro não foi encontrado na planilha (pode ter sido apagado ou renomeado). Aparecem só os dados guardados neste celular.';
       } else {
         $('editandoTxt').textContent = textoEdicao(h, !!h.reg);
       }
